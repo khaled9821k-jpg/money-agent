@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: money-agent
+    runtime: docker
+    plan: 0.5c-512mb
+    healthCheckPath: /healthz
+    disk:
+      name: agent-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATA_DIR
+        value: /data
+      - key: DATABASE_PATH
+        value: /data/agent.db
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DASHBOARD_ACCESS_CODE
+        sync: false
+      - key: DASHBOARD_ORIGIN
+        sync: false
+      - key: FORWARDED_ALLOW_IPS
+        sync: false

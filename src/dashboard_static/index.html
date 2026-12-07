@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Money Agent | Dashboard</title>
+  <link rel="stylesheet" href="/assets/dashboard.css">
+  <script src="/assets/dashboard.js" defer></script>
+</head>
+<body>
+  <div id="auth-overlay" class="auth-overlay">
+    <form id="login-form" class="auth-card">
+      <span class="brand-icon auth-icon">M</span>
+      <p class="eyebrow">AGENT WORKSPACE</p>
+      <h1>Welcome back<span class="heading-dot">.</span></h1>
+      <p class="subtitle">Enter your configured access code, or the temporary code printed when running locally.</p>
+      <label for="access-code">Access code</label>
+      <input id="access-code" name="code" type="password" autocomplete="off" required>
+      <p id="login-error" class="login-error" role="alert" hidden></p>
+      <button class="button button-primary" type="submit">Unlock dashboard</button>
+    </form>
+  </div>
+  <div id="shell" class="shell" inert>
+    <aside class="sidebar">
+      <a class="brand" href="#overview"><span class="brand-icon">M</span><span>money<span class="brand-muted">agent</span><small>CONTROL CENTER</small></span></a>
+      <div class="nav-label">WORKSPACE</div>
+      <nav aria-label="Dashboard sections">
+        <a class="nav-link active" href="#overview"><span class="nav-icon">◈</span> Overview</a>
+        <a class="nav-link" href="#approvals"><span class="nav-icon">◷</span> Approvals <span id="nav-count" class="nav-count">0</span></a>
+        <a class="nav-link" href="#ledger"><span class="nav-icon">≡</span> Financial ledger</a>
+        <a class="nav-link" href="#audit"><span class="nav-icon">◎</span> Audit trail</a>
+      </nav>
+      <div class="sidebar-footer">
+        <span class="status-dot"></span>
+        <div><strong>Agent workspace</strong><small>Human approval required</small></div>
+      </div>
+    </aside>
+    <main id="overview">
+      <header class="topbar">
+        <div><span class="breadcrumb">WORKSPACE</span><span class="crumb-divider">/</span><span class="breadcrumb-current">Overview</span></div>
+        <div class="topbar-right"><span class="status-dot"></span> Dashboard <span class="avatar">M</span></div>
+      </header>
+      <div class="content">
+        <div class="heading-row">
+          <div>
+            <p class="eyebrow"><span class="eyebrow-dot"></span> YOUR AGENT WORKSPACE</p>
+            <h1>Overview<span class="heading-dot">.</span></h1>
+            <p class="subtitle">Your plans, approvals, and finances, all in one place.</p>
+          </div>
+          <button id="generate" class="button button-primary"><span class="button-plus">＋</span> Generate New Plan</button>
+        </div>
+        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+        <section class="summary-grid" aria-label="Financial overview">
+          <article class="metric"><div class="metric-top"><span>Total revenue</span><span class="metric-icon green">↗</span></div><strong id="revenue">$0.00</strong><small>Recorded earnings</small></article>
+          <article class="metric"><div class="metric-top"><span>Total costs</span><span class="metric-icon coral">↘</span></div><strong id="costs">$0.00</strong><small>Recorded expenses</small></article>
+          <article class="metric"><div class="metric-top"><span>Net profit / loss</span><span class="metric-icon purple">◈</span></div><strong id="profit">$0.00</strong><small>Revenue less costs</small></article>
+          <article class="metric"><div class="metric-top"><span>Pending actions</span><span class="metric-icon amber">◷</span></div><strong id="pending-count">0</strong><small>Awaiting your review</small></article>
+        </section>
+
+        <section id="approvals" class="section">
+          <div class="section-heading">
+            <div><div class="section-kicker">YOUR ATTENTION</div><h2>Pending approvals <span id="heading-count" class="count-pill">0</span></h2><p>Review every detail before approving. Nothing runs without your decision.</p></div>
+            <span class="section-tag"><span class="amber-dot"></span> HUMAN REVIEW REQUIRED</span>
+          </div>
+          <div id="pending-list" class="card-list"><div class="empty">Loading pending actions...</div></div>
+          <p class="fineprint">Estimated costs are forecasts, not ledger transactions. Approving executes the displayed tool and inputs.</p>
+        </section>
+
+        <div class="lower-grid">
+          <section id="ledger" class="section lower-section">
+            <div class="section-heading compact"><div><div class="section-kicker">THE NUMBERS</div><h2>Financial ledger</h2><p>Recorded costs and revenue.</p></div><span class="outline-icon">↗</span></div>
+            <div id="transactions" class="activity-panel"><div class="empty">Loading ledger...</div></div>
+          </section>
+          <section id="audit" class="section lower-section">
+            <div class="section-heading compact"><div><div class="section-kicker">FULL VISIBILITY</div><h2>Audit trail</h2><p>Executed, rejected, and failed actions.</p></div><span class="outline-icon">◎</span></div>
+            <div id="history" class="activity-panel"><div class="empty">Loading activity...</div></div>
+          </section>
+        </div>
+        <footer>Money Agent <span>•</span> Human-controlled actions <span>•</span> Estimates are not guarantees</footer>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
