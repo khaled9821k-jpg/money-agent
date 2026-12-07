@@ -8,6 +8,7 @@ import time
 from collections import deque
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
+from typing import Optional
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -121,6 +122,10 @@ class Login(BaseModel):
     code: str = Field(min_length=1, max_length=256)
 
 
+class PlanRequest(BaseModel):
+    goal: str = Field(default="", max_length=2000)
+
+
 class Rejection(Decision):
     reason: str = Field(min_length=1, max_length=2000)
 
@@ -185,9 +190,10 @@ def state():
 
 
 @app.post("/api/plans")
-def generate_plan():
+def generate_plan(request: Optional[PlanRequest] = None):
     try:
-        data = Planner().generate_plan(DEFAULT_GOAL)
+        goal = request.goal.strip() if request else ""
+        data = Planner().generate_plan(goal or DEFAULT_GOAL)
         plan, actions = AgentCore().create_plan_with_actions(data)
     except (ValueError, APIError) as exc:
         raise HTTPException(status_code=502, detail=f"Could not generate plan: {exc}") from exc

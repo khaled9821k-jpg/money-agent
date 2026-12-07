@@ -98,11 +98,16 @@ also enables remote HTTPS access in development; protect it like a password.
 `ALLOW_PUBLIC_DASHBOARD=true` alone cannot enable remote access without a
 configured code. Use production mode for a public deployment.
 
-Generate a plan, then review each action's complete tool input before choosing
+Choose **Generate New Plan** and optionally enter a goal; a blank goal uses
+the default first-cycle objective. Gemini may make one additional request to
+replace a plan containing an invalid or disallowed HTTP action with file
+deliverables; each request may incur charges. Then review each action's complete tool input before choosing
 **Approve & Execute** or entering a reason and rejecting it. Approval executes
 that one action immediately; generated plans do not execute automatically.
 HTTP redirects are not followed automatically; review the destination before
 approving another request.
+HTTP actions require valid HTTPS URLs without embedded credentials, including
+previously saved actions. Invalid existing actions fail instead of executing.
 If execution is interrupted, an action may remain marked `executing`: check
 the external outcome before taking any further action. Estimates are not
 automatically recorded as actual costs or revenue in the ledger.

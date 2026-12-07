@@ -213,9 +213,20 @@ async function refresh() {
 }
 
 byId("generate").addEventListener("click", () => {
-  if (window.confirm("Generate a new plan with Gemini? API usage may incur charges. Actions will wait for your approval.")) {
-    perform(() => post("/api/plans"), (result) => `Plan "${result.title}" created with ${result.action_count} actions awaiting review.`);
-  }
+  byId("plan-dialog").showModal();
+  byId("plan-goal").focus();
+});
+
+byId("cancel-plan").addEventListener("click", () => byId("plan-dialog").close());
+
+byId("plan-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const goal = byId("plan-goal").value.trim();
+  byId("plan-dialog").close();
+  perform(() => post("/api/plans", { goal }), (result) => {
+    byId("plan-goal").value = "";
+    return `Plan "${result.title}" created with ${result.action_count} actions awaiting review.`;
+  });
 });
 
 async function start() {

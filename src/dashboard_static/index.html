@@ -80,5 +80,19 @@
       </div>
     </main>
   </div>
+  <dialog id="plan-dialog" class="plan-dialog" aria-labelledby="plan-dialog-title">
+    <form id="plan-form">
+      <p class="eyebrow">NEW PLAN</p>
+      <h2 id="plan-dialog-title">What would you like to achieve?</h2>
+      <p class="subtitle">Describe your goal, or leave it blank to let the agent choose a practical first cycle.</p>
+      <label for="plan-goal">Goal / Objective</label>
+      <textarea id="plan-goal" name="goal" rows="4" maxlength="2000" placeholder="For example: create a low-cost digital product for independent shops"></textarea>
+      <p class="fineprint">Gemini API usage may incur charges. All actions will wait for your approval.</p>
+      <div class="plan-dialog-actions">
+        <button id="cancel-plan" class="button button-reject" type="button">Cancel</button>
+        <button class="button button-primary" type="submit">Generate plan</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

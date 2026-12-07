@@ -96,11 +96,74 @@ def test_dashboard_generation_uses_gemini_fallback(client, headers, tmp_path, mo
         MagicMock(text=json.dumps(plan_data("draft.txt"))),
     ]
     monkeypatch.setattr("google.genai.Client", lambda **kwargs: fake)
-    response = client.post("/api/plans", headers=headers, json={})
+    response = client.post("/api/plans", headers=headers, json={"goal": "Build an accessible store guide"})
     assert response.status_code == 200
     assert len(client.get("/api/state").json()["pending"]) == 2
     assert not (tmp_path / "outputs" / "draft.txt").exists()
     assert fake.models.generate_content.call_args.kwargs["model"] == "gemini-2.5-flash"
+    assert "Goal: Build an accessible store guide" in fake.models.generate_content.call_args.kwargs["contents"]
+
+
+@pytest.mark.parametrize("body,expected", [
+    ({}, dashboard.DEFAULT_GOAL),
+    ({"goal": ""}, dashboard.DEFAULT_GOAL),
+    ({"goal": "  \n  "}, dashboard.DEFAULT_GOAL),
+    ({"goal": "  Create a local marketing guide  "}, "Create a local marketing guide"),
+])
+def test_dashboard_passes_goal_or_default(client, headers, monkeypatch, body, expected):
+    planner = MagicMock()
+    planner.generate_plan.return_value = plan_data("draft.txt")
+    monkeypatch.setattr(dashboard, "Planner", lambda: planner)
+    assert client.post("/api/plans", headers=headers, json=body).status_code == 200
+    planner.generate_plan.assert_called_once_with(expected)
+    assert len(client.get("/api/state").json()["pending"]) == 2
+
+
+def test_dashboard_rejects_oversized_goal_without_calling_planner(client, headers, monkeypatch):
+    planner = MagicMock()
+    monkeypatch.setattr(dashboard, "Planner", planner)
+    assert client.post("/api/plans", headers=headers, json={"goal": "x" * 2001}).status_code == 422
+    planner.assert_not_called()
+
+
+def test_dashboard_plan_without_body_keeps_default_goal(client, headers, monkeypatch):
+    planner = MagicMock()
+    planner.generate_plan.return_value = plan_data("draft.txt")
+    monkeypatch.setattr(dashboard, "Planner", lambda: planner)
+    assert client.post("/api/plans", headers=headers).status_code == 200
+    planner.generate_plan.assert_called_once_with(dashboard.DEFAULT_GOAL)
+
+
+def test_dashboard_repairs_invalid_http_action_with_file_deliverable(client, headers, monkeypatch):
+    invalid = plan_data("draft.txt")
+    invalid["actions"][1]["tool_name"] = "http"
+    invalid["actions"][1]["tool_input"] = {"method": "GET", "url": "http://openlibrary.org/search"}
+    safe = plan_data("draft.txt")
+    fake = MagicMock()
+    fake.generate.side_effect = [json.dumps(invalid), json.dumps(safe)]
+    monkeypatch.setattr(llm, "LLMClient", lambda: fake)
+    response = client.post("/api/plans", headers=headers, json={"goal": "Prepare a useful guide"})
+    assert response.status_code == 200
+    assert fake.generate.call_count == 2
+    assert "only file actions" in fake.generate.call_args.kwargs.get("prompt", fake.generate.call_args.args[0])
+    pending = client.get("/api/state").json()["pending"]
+    assert len(pending) == 2
+    assert all(action["tool_name"] == "file" for action in pending)
+
+
+def test_dashboard_reports_unrepairable_url_without_saving(client, headers, monkeypatch):
+    invalid = plan_data("draft.txt")
+    invalid["actions"][1]["tool_name"] = "http"
+    invalid["actions"][1]["tool_input"] = {"method": "GET", "url": "https://user:secret@openlibrary.org"}
+    fake = MagicMock()
+    fake.generate.return_value = json.dumps(invalid)
+    monkeypatch.setattr(llm, "LLMClient", lambda: fake)
+    response = client.post("/api/plans", headers=headers, json={})
+    assert response.status_code == 502
+    assert "valid plan" in response.json()["detail"]
+    assert "secret" not in response.json()["detail"]
+    assert fake.generate.call_count == 2
+    assert client.get("/api/state").json()["pending"] == []
 
 
 def test_generate_review_execute_and_reject(client, headers, tmp_path, monkeypatch):
@@ -358,6 +421,42 @@ def test_http_tool_does_not_follow_unapproved_redirects(monkeypatch):
     result = HTTPTool("http", "test").execute(method="GET", url="https://example.com")
     assert result["success"] is False
     assert request.call_args.kwargs["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("url", [
+    "http://openlibrary.org", "https://user:password@openlibrary.org",
+    "https://openlibrary.org:99999", "https://bad host.org",
+    "https://-invalid.org", "https://openlibrary.org\\@evil.org",
+    "https://openlibrary.org/invalid%2", "https://openlibrary.org..",
+])
+def test_http_tool_rejects_invalid_or_insecure_urls_before_request(monkeypatch, url):
+    monkeypatch.setenv("APP_ENV", "development")
+    request = MagicMock()
+    monkeypatch.setattr("src.agent.tools.requests.get", request)
+    result = HTTPTool("http", "test").execute(method="GET", url=url)
+    assert result["success"] is False
+    assert "HTTPS" in result["error"]
+    request.assert_not_called()
+
+
+def test_legacy_http_action_is_audited_as_failed_without_request(client, headers, monkeypatch):
+    request = MagicMock()
+    monkeypatch.setattr("src.agent.tools.requests.get", request)
+    agent = AgentCore()
+    plan = agent.create_plan("templates", "Legacy plan", "Test", 0, 0, [])
+    action = agent.add_action_to_plan(
+        plan.id, 1, "research", "Research", "http",
+        {"method": "GET", "url": "http://openlibrary.org/search"},
+    )
+    pending = client.get("/api/state").json()["pending"][0]
+    path = f"/api/actions/{action.id}/execute"
+    decision = {"fingerprint": pending["fingerprint"]}
+    assert client.post(path, headers=headers, json=decision).status_code == 502
+    assert client.post(path, headers=headers, json=decision).status_code == 409
+    request.assert_not_called()
+    history = client.get("/api/state").json()["history"]
+    assert history[0]["status"] == "failed"
+    assert "HTTPS" in history[0]["error"]
 
 
 def test_existing_database_migrates_approval_timestamps(tmp_path, monkeypatch):

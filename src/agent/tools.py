@@ -1,6 +1,8 @@
 """Tool registry and execution interface."""
 import json
+import ipaddress
 import os
+import re
 import stat
 import requests
 from typing import Any, Dict, Callable, List
@@ -12,13 +14,33 @@ from ..config import data_directory, output_path
 
 
 def validate_http_policy(url: str) -> None:
+    if (not isinstance(url, str) or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)
+            or "\\" in url or re.search(r"%(?![0-9a-fA-F]{2})", url)):
+        raise ValueError("HTTP actions require a valid HTTPS URL without credentials")
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("HTTP actions require a valid HTTPS URL without credentials") from exc
+    if (parsed.scheme != "https" or not hostname or parsed.username is not None
+            or parsed.password is not None or port == 0):
+        raise ValueError("HTTP actions require a valid HTTPS URL without credentials")
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        try:
+            host = hostname.rstrip(".").encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ValueError("HTTP actions require a valid HTTPS hostname") from exc
+        if (not host or len(host) > 253 or hostname.endswith("..")
+                or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                       for label in host.lower().split("."))):
+            raise ValueError("HTTP actions require a valid HTTPS hostname")
     if os.getenv("APP_ENV", "development").strip().lower() != "production":
         return
-    parsed = urlsplit(url)
     allowed = {host.strip().lower() for host in os.getenv("HTTP_ALLOWED_HOSTS", "").split(",") if host.strip()}
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.hostname.lower() not in allowed
-            or parsed.username is not None or parsed.password is not None
-            or parsed.port not in (None, 443)):
+    if hostname.lower() not in allowed or port not in (None, 443):
         raise ValueError("Production HTTP actions require HTTPS and an exact host in HTTP_ALLOWED_HOSTS")
 
 

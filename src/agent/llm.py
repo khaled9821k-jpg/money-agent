@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 from dotenv import load_dotenv
 from google.genai.errors import APIError
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 from ..config import output_path
 from .tools import validate_http_policy
 
@@ -50,7 +50,7 @@ actionable tool input, without invented credentials or placeholder URLs.
 Available tools: file (tool_input: operation read, write, or append; path;
 path must be relative to the configured output directory, without parent
 traversal; content required for write/append), and http (tool_input: method GET, POST,
-PUT, or DELETE; absolute http or https url; optional headers and data).
+PUT, or DELETE; absolute https URL without credentials; optional headers and data).
 All actions will wait for explicit human approval.
 
 Goal: {goal}
@@ -159,6 +159,10 @@ class CostJustification(BaseModel):
         return value
 
 
+class InvalidHTTPActionURL(ValueError):
+    """A generated HTTP action has an unusable or disallowed URL."""
+
+
 class GeneratedAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -199,9 +203,12 @@ class GeneratedAction(BaseModel):
             if not isinstance(method, str) or method.upper() not in ("GET", "POST", "PUT", "DELETE"):
                 raise ValueError("http actions require a valid method")
             if not isinstance(url, str):
-                raise ValueError("http actions require an absolute http(s) URL")
-            _validate_production_url(url)
-            validate_http_policy(url)
+                raise InvalidHTTPActionURL("http actions require an absolute HTTPS URL")
+            try:
+                validate_http_policy(url)
+                _validate_production_url(url)
+            except ValueError as exc:
+                raise InvalidHTTPActionURL(str(exc)) from exc
         if self.estimated_cost > 0 and self.cost_justification is None:
             raise ValueError("paid actions require a cost justification")
         if self.estimated_cost > 0 and self.cost_justification is not None:
@@ -313,5 +320,18 @@ class Planner:
                 "\nProduction HTTP actions require HTTPS on port 443 and an exact host "
                 f"from this list: {hosts or '(none)'}. Use file actions if no host is allowed."
             )
-        text = self.client.generate(prompt, json_output=True)
-        return GeneratedPlan.model_validate(json.loads(text)).model_dump()
+        for attempt in range(2):
+            text = self.client.generate(prompt, json_output=True)
+            try:
+                return GeneratedPlan.model_validate(json.loads(text)).model_dump()
+            except ValidationError as exc:
+                url_errors = [item["ctx"]["error"] for item in exc.errors()
+                              if isinstance(item.get("ctx", {}).get("error"), InvalidHTTPActionURL)]
+                if not url_errors:
+                    raise
+                if attempt:
+                    raise ValueError(f"Gemini could not produce a valid plan: {url_errors[0]}") from exc
+                logger.warning("Gemini returned an invalid HTTP action URL; requesting a corrected plan")
+                prompt += ("\nThe previous plan used an invalid or disallowed HTTP action URL. "
+                           "Generate a complete replacement plan using only file actions with concrete deliverables.")
+        raise RuntimeError("Plan generation did not complete")
