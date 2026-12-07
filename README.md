@@ -108,6 +108,10 @@ HTTP redirects are not followed automatically; review the destination before
 approving another request.
 HTTP actions require valid HTTPS URLs without embedded credentials, including
 previously saved actions. Invalid existing actions fail instead of executing.
+The **Generated files / outputs** section previews UTF-8 text (or binary data
+as hex) and downloads files from `DATA_DIR/outputs`. Previews are limited to
+the first 256 KiB; downloads contain the complete file. Linked files and
+directories are not exposed.
 If execution is interrupted, an action may remain marked `executing`: check
 the external outcome before taking any further action. Estimates are not
 automatically recorded as actual costs or revenue in the ledger.

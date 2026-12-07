@@ -1,11 +1,12 @@
 """Tool registry and execution interface."""
 import json
 import ipaddress
+import io
 import os
 import re
 import stat
 import requests
-from typing import Any, Dict, Callable, List
+from typing import Any, BinaryIO, Dict, Callable, List
 from abc import ABC, abstractmethod
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -97,10 +98,12 @@ class FileTool(Tool):
             target = output_path(path)
             root = data_directory().resolve() / "outputs"
             root.mkdir(parents=True, exist_ok=True)
+            if operation == "read":
+                with open_output_file(path) as file:
+                    with io.TextIOWrapper(file, encoding="utf-8") as text:
+                        return {"success": True, "content": text.read()}
             if os.name == "posix":
                 with self._open_posix(root, target, operation) as file:
-                    if operation == "read":
-                        return {"success": True, "content": file.read()}
                     file.write(content)
             else:
                 directory = root
@@ -116,15 +119,13 @@ class FileTool(Tool):
                     raise ValueError("Hard-linked output files are not allowed")
                 mode = {"read": "r", "write": "w", "append": "a"}[operation]
                 with target.open(mode, encoding="utf-8") as file:
-                    if operation == "read":
-                        return {"success": True, "content": file.read()}
                     file.write(content)
             return {"success": True, "message": f"File {operation} completed at {target}"}
         except Exception as e:
             return {"success": False, "error": str(e)}
 
     @staticmethod
-    def _open_posix(root: Path, target: Path, operation: str):
+    def _open_posix(root: Path, target: Path, operation: str, *, binary: bool = False):
         """Open beneath the output directory without following links."""
         parts = target.relative_to(root).parts
         directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -154,12 +155,63 @@ class FileTool(Tool):
                     raise ValueError("Output must be a regular file without hard links")
                 if operation == "write":
                     os.ftruncate(file_fd, 0)
+                if binary:
+                    return os.fdopen(file_fd, "rb")
                 return os.fdopen(file_fd, "r" if operation == "read" else "w", encoding="utf-8")
             except BaseException:
                 os.close(file_fd)
                 raise
         finally:
             os.close(directory_fd)
+
+
+def open_output_file(path: str) -> BinaryIO:
+    """Open an existing output file without following links."""
+    target = output_path(path)
+    root = data_directory().resolve() / "outputs"
+    if os.name == "posix":
+        return FileTool._open_posix(root, target, "read", binary=True)
+    for part in (target, *target.parents):
+        if part == root.parent:
+            break
+        if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
+            raise ValueError("Symbolic links and junctions are not allowed in output paths")
+    info = target.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("Output must be a regular file without hard links")
+    file = target.open("rb")
+    try:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Output must be a regular file without hard links")
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+
+            get_path = ctypes.windll.kernel32.GetFinalPathNameByHandleW
+            get_path.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32]
+            get_path.restype = ctypes.c_uint32
+            handle = msvcrt.get_osfhandle(file.fileno())
+            size = get_path(handle, None, 0, 0)
+            if not size:
+                raise ctypes.WinError()
+            buffer = ctypes.create_unicode_buffer(size + 1)
+            length = get_path(handle, buffer, len(buffer), 0)
+            if not length or length >= len(buffer):
+                raise OSError("Unable to verify output file location")
+            resolved = buffer.value
+            if resolved.startswith("\\\\?\\UNC\\"):
+                resolved = "\\\\" + resolved[8:]
+            elif resolved.startswith("\\\\?\\"):
+                resolved = resolved[4:]
+            try:
+                Path(resolved).relative_to(root)
+            except ValueError as exc:
+                raise ValueError("Output file resolved outside the output directory") from exc
+        return file
+    except BaseException:
+        file.close()
+        raise
 
 
 class ToolRegistry:

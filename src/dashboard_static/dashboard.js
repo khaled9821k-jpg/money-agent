@@ -5,6 +5,7 @@ let sessionToken = sessionStorage.getItem("dashboard_session") || "";
 let busy = false;
 let outputDirectory = "";
 let productionHttpRestricted = false;
+let previewSequence = 0;
 const byId = (id) => document.getElementById(id);
 const money = (amount) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(amount);
 
@@ -28,21 +29,23 @@ function setBusy(value) {
   byId("generate").textContent = value ? "Working..." : "＋ Generate New Plan";
 }
 
-async function request(path, options = {}) {
+async function authenticatedFetch(path, options = {}) {
   const headers = new Headers(options.headers || {});
   if (sessionToken) headers.set("X-Dashboard-Session", sessionToken);
   const response = await fetch(path, { ...options, headers });
-  let body;
-  try {
-    body = JSON.parse(await response.text());
-  } catch (error) {
-    throw new Error(`Request failed (${response.status}); check the server logs.`);
-  }
   if (!response.ok) {
-    const detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
-    throw new Error(detail || `Request failed (${response.status})`);
+    let detail;
+    try { detail = (await response.json()).detail; } catch (error) { detail = null; }
+    throw new Error(typeof detail === "string" ? detail : detail ? JSON.stringify(detail) : `Request failed (${response.status})`);
   }
-  return body;
+  return response;
+}
+
+async function request(path, options = {}) {
+  const response = await authenticatedFetch(path, options);
+  try { return await response.json(); } catch (error) {
+    throw new Error(`Invalid server response (${response.status}); check the server logs.`);
+  }
 }
 
 function post(path, body = {}) {
@@ -199,6 +202,72 @@ function renderHistory(history) {
   }
 }
 
+async function previewOutput(file) {
+  const sequence = ++previewSequence;
+  byId("output-preview-title").textContent = file.path;
+  byId("output-preview-note").textContent = "Loading preview...";
+  byId("output-preview-content").textContent = "";
+  byId("output-preview").showModal();
+  try {
+    const preview = await request(`/api/outputs/preview?path=${encodeURIComponent(file.path)}`);
+    if (sequence !== previewSequence) return;
+    byId("output-preview-content").textContent = preview.content;
+    byId("output-preview-note").textContent = `${preview.encoding === "hex" ? "Binary preview (hex)" : "UTF-8 text preview"}${preview.truncated ? " · First 256 KiB only" : ""}`;
+  } catch (error) {
+    if (sequence !== previewSequence) return;
+    byId("output-preview-note").textContent = `Unable to preview: ${error.message}`;
+  }
+}
+
+async function downloadOutput(file) {
+  try {
+    const response = await authenticatedFetch(`/api/outputs/download?path=${encodeURIComponent(file.path)}`);
+    const url = URL.createObjectURL(await response.blob());
+    const link = node("a");
+    link.href = url;
+    link.download = file.path.split("/").pop();
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (error) {
+    notice(`Unable to download: ${error.message}`, true);
+  }
+}
+
+async function refreshOutputs() {
+  const list = byId("output-list");
+  try {
+    const { files } = await request("/api/outputs");
+    list.replaceChildren();
+    if (!files.length) {
+      list.append(node("div", "empty", "No generated files yet. Approved file actions will appear here."));
+      return;
+    }
+    for (const file of files) {
+      const row = node("div", "activity-row");
+      const details = node("div");
+      details.append(node("div", "activity-title", file.path), node("div", "activity-meta", `${file.size.toLocaleString()} bytes`));
+      const controls = node("div", "output-controls");
+      const preview = node("button", "button button-reject", "Preview");
+      preview.type = "button";
+      preview.disabled = busy;
+      preview.setAttribute("aria-label", `Preview ${file.path}`);
+      preview.addEventListener("click", () => previewOutput(file));
+      const download = node("button", "button button-approve", "Download");
+      download.type = "button";
+      download.disabled = busy;
+      download.setAttribute("aria-label", `Download ${file.path}`);
+      download.addEventListener("click", () => downloadOutput(file));
+      controls.append(preview, download);
+      row.append(details, controls);
+      list.append(row);
+    }
+  } catch (error) {
+    list.replaceChildren(node("div", "empty", `Could not load generated files: ${error.message}`));
+  }
+}
+
 async function refresh() {
   const state = await request("/api/state");
   outputDirectory = state.output_directory;
@@ -210,7 +279,12 @@ async function refresh() {
   renderPending(state.pending);
   renderTransactions(state.transactions);
   renderHistory(state.history);
+  await refreshOutputs();
 }
+
+byId("refresh-outputs").addEventListener("click", refreshOutputs);
+byId("close-preview").addEventListener("click", () => byId("output-preview").close());
+byId("output-preview").addEventListener("close", () => { previewSequence += 1; });
 
 byId("generate").addEventListener("click", () => {
   byId("plan-dialog").showModal();

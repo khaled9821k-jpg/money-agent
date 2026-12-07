@@ -1,5 +1,6 @@
 import sqlite3
 import json
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
@@ -182,6 +183,7 @@ def test_generate_review_execute_and_reject(client, headers, tmp_path, monkeypat
     )
     assert response.status_code == 200
     assert (tmp_path / "outputs" / "draft.txt").read_text() == "draft"
+    assert client.get("/api/outputs").json()["files"] == [{"path": "draft.txt", "size": 5}]
     assert client.post(
         f"/api/actions/{action['action_id']}/execute",
         headers=headers, json={"fingerprint": action["fingerprint"]},
@@ -212,6 +214,92 @@ def test_generate_review_execute_and_reject(client, headers, tmp_path, monkeypat
     assert history[rejected["action_id"]]["approval_status"] == "rejected"
     assert history[rejected["action_id"]]["error"] == "Not needed"
     assert history[rejected["action_id"]]["decided_at"]
+
+
+def test_output_listing_preview_and_download(client, tmp_path):
+    root = tmp_path / "outputs"
+    (root / "nested").mkdir(parents=True)
+    name = "nested/report \u00e9.txt"
+    content = "A useful report\n<script>not executable</script>"
+    (root / "nested" / "report \u00e9.txt").write_bytes(content.encode("utf-8"))
+    (root / "binary.dat").write_bytes(b"\x00\xff\x10")
+    files = client.get("/api/outputs").json()["files"]
+    assert [item["path"] for item in files] == ["binary.dat", name]
+    preview = client.get("/api/outputs/preview", params={"path": name})
+    assert preview.status_code == 200
+    assert preview.json() == {"content": content, "encoding": "utf-8", "truncated": False}
+    binary = client.get("/api/outputs/preview", params={"path": "binary.dat"})
+    assert binary.json() == {"content": "00 ff 10", "encoding": "hex", "truncated": False}
+    download = client.get("/api/outputs/download", params={"path": name})
+    assert download.content == content.encode("utf-8")
+    assert download.headers["content-type"] == "application/octet-stream"
+    assert download.headers["content-disposition"].startswith("attachment;")
+    assert download.headers["cache-control"] == "no-store"
+    assert client.get("/api/outputs/download", params={"path": "binary.dat"}).content == b"\x00\xff\x10"
+
+
+def test_output_preview_is_bounded_at_utf8_boundary(client, tmp_path):
+    root = tmp_path / "outputs"
+    root.mkdir()
+    content = "a" * (dashboard.PREVIEW_LIMIT - 1) + "\u20ac" + "end"
+    (root / "large.txt").write_text(content, encoding="utf-8")
+    preview = client.get("/api/outputs/preview", params={"path": "large.txt"}).json()
+    assert preview["truncated"] is True
+    assert preview["encoding"] == "utf-8"
+    assert preview["content"] == "a" * (dashboard.PREVIEW_LIMIT - 1)
+    assert client.get("/api/outputs/download", params={"path": "large.txt"}).content == content.encode("utf-8")
+
+
+def test_output_endpoints_require_dashboard_session(client, tmp_path):
+    root = tmp_path / "outputs"
+    root.mkdir()
+    (root / "file.txt").write_text("private", encoding="utf-8")
+    for path in ("/api/outputs", "/api/outputs/preview?path=file.txt", "/api/outputs/download?path=file.txt"):
+        assert client.get(path, headers={"X-Dashboard-Session": "invalid"}).status_code == 401
+
+
+@pytest.mark.parametrize("path", ["../outside.txt", "folder/../../outside.txt", "/outside.txt", "C:\\outside.txt", "\0"])
+def test_output_endpoints_reject_traversal_and_absolute_paths(client, tmp_path, path):
+    (tmp_path / "outside.txt").write_text("private", encoding="utf-8")
+    for endpoint in ("/api/outputs/preview", "/api/outputs/download"):
+        assert client.get(endpoint, params={"path": path}).status_code == 400
+
+
+def test_outputs_skip_links_and_reject_direct_access(client, tmp_path):
+    root = tmp_path / "outputs"
+    root.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private", encoding="utf-8")
+    os.link(outside, root / "hardlink.txt")
+    try:
+        (root / "link.txt").symlink_to(outside)
+        (root / "linked-dir").symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pass
+    assert client.get("/api/outputs").json()["files"] == []
+    for name in ("hardlink.txt", "link.txt", "linked-dir/outside.txt"):
+        for endpoint in ("/api/outputs/preview", "/api/outputs/download"):
+            assert client.get(endpoint, params={"path": name}).status_code in (400, 404)
+
+
+def test_output_empty_missing_and_directory_paths(client, tmp_path):
+    assert client.get("/api/outputs").json()["files"] == []
+    assert client.get("/api/outputs/preview", params={"path": "missing.txt"}).status_code == 404
+    (tmp_path / "outputs" / "folder").mkdir(parents=True)
+    assert client.get("/api/outputs/preview", params={"path": "folder"}).status_code == 400
+
+
+def test_linked_output_root_is_rejected(client, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file.txt").write_text("private", encoding="utf-8")
+    try:
+        (tmp_path / "outputs").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Creating directory symlinks requires additional permissions")
+    assert client.get("/api/outputs").status_code == 500
+    assert client.get("/api/outputs/preview", params={"path": "file.txt"}).status_code == 400
+    assert client.get("/api/outputs/download", params={"path": "file.txt"}).status_code == 400
 
 
 @pytest.mark.parametrize("change", ["action", "plan", "cost"])

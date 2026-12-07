@@ -27,6 +27,7 @@
       <nav aria-label="Dashboard sections">
         <a class="nav-link active" href="#overview"><span class="nav-icon">◈</span> Overview</a>
         <a class="nav-link" href="#approvals"><span class="nav-icon">◷</span> Approvals <span id="nav-count" class="nav-count">0</span></a>
+        <a class="nav-link" href="#outputs"><span class="nav-icon">▤</span> Generated files</a>
         <a class="nav-link" href="#ledger"><span class="nav-icon">≡</span> Financial ledger</a>
         <a class="nav-link" href="#audit"><span class="nav-icon">◎</span> Audit trail</a>
       </nav>
@@ -55,6 +56,14 @@
           <article class="metric"><div class="metric-top"><span>Total costs</span><span class="metric-icon coral">↘</span></div><strong id="costs">$0.00</strong><small>Recorded expenses</small></article>
           <article class="metric"><div class="metric-top"><span>Net profit / loss</span><span class="metric-icon purple">◈</span></div><strong id="profit">$0.00</strong><small>Revenue less costs</small></article>
           <article class="metric"><div class="metric-top"><span>Pending actions</span><span class="metric-icon amber">◷</span></div><strong id="pending-count">0</strong><small>Awaiting your review</small></article>
+        </section>
+
+        <section id="outputs" class="section">
+          <div class="section-heading">
+            <div><div class="section-kicker">YOUR DELIVERABLES</div><h2>Generated files / outputs</h2><p>Preview or download files created by approved actions.</p></div>
+            <button id="refresh-outputs" class="button button-reject" type="button">Refresh files</button>
+          </div>
+          <div id="output-list" class="activity-panel"><div class="empty">Loading files...</div></div>
         </section>
 
         <section id="approvals" class="section">
@@ -93,6 +102,13 @@
         <button class="button button-primary" type="submit">Generate plan</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="output-preview" class="plan-dialog output-dialog" aria-labelledby="output-preview-title">
+    <p class="eyebrow">FILE PREVIEW</p>
+    <h2 id="output-preview-title"></h2>
+    <p id="output-preview-note" class="subtitle"></p>
+    <pre id="output-preview-content"></pre>
+    <div class="plan-dialog-actions"><button id="close-preview" class="button button-reject" type="button">Close</button></div>
   </dialog>
 </body>
 </html>

@@ -44,6 +44,14 @@ def test_file_actions_stay_in_output_directory(tmp_path, monkeypatch):
     assert outside.read_text(encoding="utf-8") == "unchanged"
 
 
+def test_file_action_read_preserves_text_newline_behavior(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    root = tmp_path / "data" / "outputs"
+    root.mkdir(parents=True)
+    (root / "lines.txt").write_bytes(b"first\r\nsecond\r\n")
+    assert FileTool("file", "test").execute("read", "lines.txt")["content"] == "first\nsecond\n"
+
+
 def test_file_actions_reject_symlink_and_hardlink_escapes(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     root = tmp_path / "data" / "outputs"

@@ -1,31 +1,37 @@
 """Dashboard for planning and human-approved actions."""
+import codecs
+import errno
 import hmac
 import ipaddress
 import os
 import secrets
+import stat
 import threading
 import time
 from collections import deque
 from contextlib import asynccontextmanager, closing
-from pathlib import Path
-from typing import Optional
-from urllib.parse import urlsplit
+from pathlib import Path, PureWindowsPath
+from typing import BinaryIO, Optional
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from google.genai.errors import APIError
 from pydantic import BaseModel, Field, field_validator
+from starlette.background import BackgroundTask
 
 from .agent.core import AgentCore
 from .agent.execution import approve_and_execute
 from .agent.llm import DEFAULT_GOAL, Planner
+from .agent.tools import open_output_file
 from .approval.gate import ApprovalGate, PendingConflict
 from .db.ledger import Ledger
 from .db.schema import get_db_connection, init_db
-from .config import output_directory
+from .config import data_directory, output_directory
 
 STATIC_DIR = Path(__file__).parent / "dashboard_static"
+PREVIEW_LIMIT = 256 * 1024
 
 
 @asynccontextmanager
@@ -187,6 +193,94 @@ def state():
         "output_directory": str(output_directory().resolve()),
         "production_http_restricted": app.state.production,
     }
+
+
+def _walk_error(error: OSError) -> None:
+    raise error
+
+
+@app.get("/api/outputs")
+def outputs():
+    root = data_directory().resolve() / "outputs"
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return {"files": []}
+    if not stat.S_ISDIR(info.st_mode) or (hasattr(root, "is_junction") and root.is_junction()):
+        raise HTTPException(status_code=500, detail="Output directory must be a regular directory")
+    files = []
+    if os.name == "posix":
+        for directory, _, names, fd in os.fwalk(root, follow_symlinks=False, onerror=_walk_error):
+            for name in names:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                    files.append({"path": (Path(directory) / name).relative_to(root).as_posix(), "size": info.st_size})
+    else:
+        for directory, directories, names in os.walk(root, followlinks=False, onerror=_walk_error):
+            base = Path(directory)
+            directories[:] = [name for name in directories
+                              if not (base / name).is_symlink()
+                              and not (hasattr(base / name, "is_junction") and (base / name).is_junction())]
+            for name in names:
+                path = base / name
+                info = path.lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                    files.append({"path": path.relative_to(root).as_posix(), "size": info.st_size})
+    return {"files": sorted(files, key=lambda item: item["path"])}
+
+
+def _open_dashboard_output(path: str) -> BinaryIO:
+    if Path(path).is_absolute() or PureWindowsPath(path).is_absolute() or PureWindowsPath(path).drive:
+        raise HTTPException(status_code=400, detail="Output path must be relative")
+    try:
+        return open_output_file(path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Output file not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid or unsafe output path") from exc
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise HTTPException(status_code=400, detail="Invalid or unsafe output path") from exc
+        raise
+
+
+@app.get("/api/outputs/preview")
+def preview_output(path: str):
+    with _open_dashboard_output(path) as file:
+        data = file.read(PREVIEW_LIMIT + 1)
+    truncated = len(data) > PREVIEW_LIMIT
+    sample = data[:PREVIEW_LIMIT]
+    try:
+        if b"\0" in sample:
+            raise UnicodeDecodeError("utf-8", sample, 0, 1, "binary data")
+        content = codecs.getincrementaldecoder("utf-8")().decode(sample, final=not truncated)
+        encoding = "utf-8"
+    except UnicodeDecodeError:
+        content = sample.hex(" ")
+        encoding = "hex"
+    return {"content": content, "encoding": encoding, "truncated": truncated}
+
+
+@app.get("/api/outputs/download")
+def download_output(path: str):
+    file = _open_dashboard_output(path)
+
+    def chunks():
+        try:
+            while True:
+                chunk = file.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            file.close()
+
+    filename = Path(path.replace("\\", "/")).name
+    return StreamingResponse(
+        chunks(), media_type="application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"},
+        background=BackgroundTask(file.close),
+    )
 
 
 @app.post("/api/plans")
