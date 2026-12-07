@@ -285,6 +285,51 @@ def test_access_code_is_required(tmp_path, monkeypatch):
         assert unauthenticated.get("/api/state").status_code == 401
 
 
+@pytest.mark.parametrize("public_flag", ["", "true"])
+def test_no_configured_code_keeps_remote_access_local_only(tmp_path, monkeypatch, public_flag):
+    monkeypatch.setattr(schema, "DB_PATH", tmp_path / "auth.db")
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.delenv("DASHBOARD_ACCESS_CODE", raising=False)
+    monkeypatch.setenv("ALLOW_PUBLIC_DASHBOARD", public_flag)
+    with TestClient(dashboard.app, base_url="https://dashboard.example.org", client=("192.0.2.1", 1234)) as remote:
+        assert remote.get("/").status_code == 403
+        assert remote.post("/api/login", headers={"Origin": "https://dashboard.example.org"},
+                           json={"code": dashboard.app.state.access_code}).status_code == 403
+
+
+def test_configured_code_allows_remote_https_with_auth_and_csrf(tmp_path, monkeypatch):
+    code = "a-long-random-looking-test-code-0123456789"
+    monkeypatch.setattr(schema, "DB_PATH", tmp_path / "auth.db")
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("DASHBOARD_ACCESS_CODE", code)
+    origin = {"Origin": "https://dashboard.example.org"}
+    with TestClient(dashboard.app, base_url="https://dashboard.example.org", client=("192.0.2.1", 1234)) as remote:
+        assert remote.get("/").status_code == 200
+        assert remote.get("/assets/dashboard.js").status_code == 200
+        assert remote.get("/api/state").status_code == 401
+        assert remote.post("/api/login", headers={"Origin": "https://other.example.org"}, json={"code": code}).status_code == 403
+        assert remote.post("/api/login", headers=origin, json={"code": "wrong"}).status_code == 401
+        login = remote.post("/api/login", headers=origin, json={"code": code})
+        assert login.status_code == 200
+        remote.headers["X-Dashboard-Session"] = login.json()["session_token"]
+        assert remote.get("/api/state").status_code == 200
+        assert remote.post("/api/plans", headers=origin).status_code == 403
+        csrf = remote.get("/api/session").json()["csrf_token"]
+        assert remote.post("/api/actions/unknown/reject", headers={**origin, "X-CSRF-Token": csrf},
+                           json={"fingerprint": "a" * 64, "reason": "No"}).status_code == 409
+        assert remote.get("http://dashboard.example.org/").status_code == 403
+
+
+@pytest.mark.parametrize("peer, expected", [("127.0.0.1", 200), ("192.0.2.1", 403)])
+def test_remote_development_trusts_forwarded_https_only_from_proxy(tmp_path, monkeypatch, peer, expected):
+    monkeypatch.setattr(schema, "DB_PATH", tmp_path / "auth.db")
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("DASHBOARD_ACCESS_CODE", "a-long-random-looking-test-code-0123456789")
+    proxy = ProxyHeadersMiddleware(dashboard.app, trusted_hosts="127.0.0.1")
+    with TestClient(proxy, base_url="http://dashboard.example.org", client=(peer, 1234)) as remote:
+        assert remote.get("/", headers={"X-Forwarded-Proto": "https"}).status_code == expected
+
+
 def test_http_tool_does_not_follow_unapproved_redirects(monkeypatch):
     response = MagicMock(status_code=302, text="redirect", headers={"Location": "https://other.example"})
     request = MagicMock(return_value=response)

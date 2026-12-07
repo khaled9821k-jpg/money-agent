@@ -93,7 +93,10 @@ Start the dashboard from the project directory:
 
 Open http://127.0.0.1:8000 and enter the access code printed in the server
 terminal. Unless `DASHBOARD_ACCESS_CODE` is set, a temporary code is generated
-on each restart. Keep the server bound to localhost and keep the code private.
+on each restart and access is restricted to localhost. A configured strong code
+also enables remote HTTPS access in development; protect it like a password.
+`ALLOW_PUBLIC_DASHBOARD=true` alone cannot enable remote access without a
+configured code. Use production mode for a public deployment.
 
 Generate a plan, then review each action's complete tool input before choosing
 **Approve & Execute** or entering a reason and rejecting it. Approval executes
@@ -147,6 +150,9 @@ HTTPS proxy, and the same environment variables.
    deploy this configuration publicly; use a provider or private gateway that
    can. The default trusts loopback only. Public IP restrictions or an
    identity-aware proxy are recommended as additional protection.
+   Remote development access also requires HTTPS and the same trusted-proxy
+   configuration, but production additionally requires the fixed
+   `DASHBOARD_ORIGIN` and applies the production HTTP-action restrictions.
 5. Deploy, confirm the disk is mounted, and open the exact HTTPS URL configured
    in `DASHBOARD_ORIGIN`. If Render assigns a different URL after creation,
    update that variable and redeploy. `/healthz` is an unauthenticated health

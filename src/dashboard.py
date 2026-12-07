@@ -38,6 +38,7 @@ async def lifespan(app: FastAPI):
         raise ValueError("DASHBOARD_ACCESS_CODE is required in production")
     if code and (len(code) < 32 or len(code) > 256 or len(set(code)) < 12 or any(not 33 <= ord(c) <= 126 for c in code)):
         raise ValueError("DASHBOARD_ACCESS_CODE must be a strong, random 32-256 character ASCII value without whitespace")
+    app.state.public_access = bool(code)
     app.state.access_code = code or secrets.token_urlsafe(32)
     app.state.csrf_token = secrets.token_urlsafe(32)
     app.state.session_token = secrets.token_urlsafe(32)
@@ -84,9 +85,14 @@ async def protect_dashboard(request: Request, call_next):
             local_client = request.client is not None and ipaddress.ip_address(request.client.host).is_loopback
         except ValueError:
             local_client = False
-        if not local_client or request.url.hostname not in ("127.0.0.1", "localhost"):
+        if local_client and request.url.hostname in ("127.0.0.1", "localhost"):
+            expected_origin = f"http://{request.headers.get('host', '')}"
+        elif not request.app.state.public_access:
             return JSONResponse({"detail": "Dashboard access is restricted to localhost"}, status_code=403)
-        expected_origin = f"http://{request.headers.get('host', '')}"
+        elif request.url.scheme != "https":
+            return JSONResponse({"detail": "HTTPS is required for remote dashboard access"}, status_code=403)
+        else:
+            expected_origin = f"https://{request.headers.get('host', '').lower()}"
     if request.method not in ("GET", "HEAD"):
         if request.headers.get("origin") != expected_origin:
             return JSONResponse({"detail": "Invalid origin"}, status_code=403)
