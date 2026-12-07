@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from dotenv import load_dotenv
+from google.genai.errors import APIError
 from typer.testing import CliRunner
 
 import src.agent.llm as llm
@@ -21,6 +22,7 @@ def gemini_setup(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "temporary")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS", raising=False)
     monkeypatch.delenv("GEMINI_MAX_TOKENS", raising=False)
     monkeypatch.delenv("GEMINI_TEMPERATURE", raising=False)
     client = MagicMock()
@@ -98,6 +100,91 @@ def test_plan_command_saves_and_displays_pending_actions(gemini_setup, plan_data
     assert approved.exit_code == 0
     remaining = ApprovalGate.get_pending_approvals()
     assert [action["action_id"] for action in remaining] == [pending[1]["action_id"]]
+
+
+def api_error(code, status):
+    return APIError(code, {"error": {"status": status, "message": "offline test"}})
+
+
+def test_unavailable_model_can_recover_on_retry(gemini_setup, monkeypatch):
+    sleep = MagicMock()
+    monkeypatch.setattr(llm.time, "sleep", sleep)
+    gemini_setup.models.generate_content.side_effect = [
+        api_error(503, "UNAVAILABLE"), MagicMock(text="recovered"),
+    ]
+    assert llm.LLMClient().generate("offline") == "recovered"
+    assert [call.kwargs["model"] for call in gemini_setup.models.generate_content.call_args_list] == [
+        "gemini-3.5-flash-lite", "gemini-3.5-flash-lite",
+    ]
+    sleep.assert_called_once_with(0.5)
+
+
+def test_unavailable_model_retries_with_backoff_and_falls_back(gemini_setup, plan_data, monkeypatch):
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite, gemini-2.5-flash, gemini-2.5-flash, gemini-2.5-flash-lite")
+    sleep = MagicMock()
+    monkeypatch.setattr(llm.time, "sleep", sleep)
+    gemini_setup.models.generate_content.side_effect = [
+        api_error(503, "UNAVAILABLE"), api_error(503, "UNAVAILABLE"),
+        api_error(404, "NOT_FOUND"), MagicMock(text=json.dumps(plan_data)),
+    ]
+    result = CliRunner().invoke(app, ["plan"])
+    assert result.exit_code == 0, result.output
+    calls = gemini_setup.models.generate_content.call_args_list
+    assert [call.kwargs["model"] for call in calls] == [
+        "gemini-3.5-flash-lite", "gemini-3.5-flash-lite",
+        "gemini-2.5-flash", "gemini-2.5-flash-lite",
+    ]
+    assert [call.args[0] for call in sleep.call_args_list] == [0.5, 1.0]
+    assert len(ApprovalGate.get_pending_approvals()) == 2
+    assert all(call.kwargs["config"].response_mime_type == "application/json" for call in calls)
+
+
+def test_repeated_unavailability_is_bounded_and_saves_nothing(gemini_setup, monkeypatch):
+    sleep = MagicMock()
+    monkeypatch.setattr(llm.time, "sleep", sleep)
+    gemini_setup.models.generate_content.side_effect = api_error(503, "UNAVAILABLE")
+    result = CliRunner().invoke(app, ["plan"])
+    assert result.exit_code != 0
+    assert "503" in result.output
+    assert gemini_setup.models.generate_content.call_count == 6
+    assert [call.args[0] for call in sleep.call_args_list] == [0.5, 1.0, 2.0, 4.0, 4.0]
+    with schema.get_db_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == 0
+
+
+def test_empty_fallback_configuration_retries_only_primary(gemini_setup, monkeypatch):
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "")
+    sleep = MagicMock()
+    monkeypatch.setattr(llm.time, "sleep", sleep)
+    gemini_setup.models.generate_content.side_effect = api_error(503, "UNAVAILABLE")
+    with pytest.raises(APIError) as error:
+        llm.LLMClient().generate("offline")
+    assert error.value.code == 503
+    assert gemini_setup.models.generate_content.call_count == 2
+    sleep.assert_called_once_with(0.5)
+
+
+@pytest.mark.parametrize("code,status", [(400, "INVALID_ARGUMENT"), (401, "UNAUTHENTICATED"), (403, "PERMISSION_DENIED"), (404, "NOT_FOUND"), (429, "RESOURCE_EXHAUSTED"), (500, "INTERNAL")])
+def test_other_api_errors_are_not_retried(gemini_setup, monkeypatch, code, status):
+    sleep = MagicMock()
+    monkeypatch.setattr(llm.time, "sleep", sleep)
+    gemini_setup.models.generate_content.side_effect = api_error(code, status)
+    with pytest.raises(APIError) as error:
+        llm.LLMClient().generate("offline")
+    assert error.value.code == code
+    assert gemini_setup.models.generate_content.call_count == 1
+    sleep.assert_not_called()
+
+
+def test_unavailable_last_fallback_preserves_original_503(gemini_setup, monkeypatch):
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "unsupported")
+    monkeypatch.setattr(llm.time, "sleep", MagicMock())
+    gemini_setup.models.generate_content.side_effect = [
+        api_error(503, "UNAVAILABLE"), api_error(503, "UNAVAILABLE"), api_error(404, "NOT_FOUND"),
+    ]
+    with pytest.raises(APIError) as error:
+        llm.LLMClient().generate("offline")
+    assert error.value.code == 503
 
 
 @pytest.mark.parametrize("bad_response", [

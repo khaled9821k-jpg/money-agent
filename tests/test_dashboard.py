@@ -6,9 +6,11 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from google.genai.errors import APIError
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 import src.agent.execution as execution
+import src.agent.llm as llm
 import src.dashboard as dashboard
 import src.db.schema as schema
 from src.agent.core import AgentCore
@@ -80,6 +82,25 @@ def generate(client, headers, monkeypatch, tmp_path):
     assert response.status_code == 200
     planner.generate_plan.assert_called_once_with(dashboard.DEFAULT_GOAL)
     return client.get("/api/state").json()["pending"]
+
+
+def test_dashboard_generation_uses_gemini_fallback(client, headers, tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-test-key")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "gemini-2.5-flash")
+    monkeypatch.setattr(llm.time, "sleep", MagicMock())
+    fake = MagicMock()
+    fake.models.generate_content.side_effect = [
+        APIError(503, {"error": {"status": "UNAVAILABLE"}}),
+        APIError(503, {"error": {"status": "UNAVAILABLE"}}),
+        MagicMock(text=json.dumps(plan_data("draft.txt"))),
+    ]
+    monkeypatch.setattr("google.genai.Client", lambda **kwargs: fake)
+    response = client.post("/api/plans", headers=headers, json={})
+    assert response.status_code == 200
+    assert len(client.get("/api/state").json()["pending"]) == 2
+    assert not (tmp_path / "outputs" / "draft.txt").exists()
+    assert fake.models.generate_content.call_args.kwargs["model"] == "gemini-2.5-flash"
 
 
 def test_generate_review_execute_and_reject(client, headers, tmp_path, monkeypatch):

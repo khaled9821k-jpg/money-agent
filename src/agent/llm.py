@@ -1,20 +1,25 @@
 """Gemini LLM client and plan generation (google-genai SDK)."""
 import json
+import logging
 import os
 import re
 import ipaddress
+import time
 from decimal import Decimal
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import unquote, urlsplit
 
 from dotenv import load_dotenv
+from google.genai.errors import APIError
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from ..config import output_path
 from .tools import validate_http_policy
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_FALLBACK_MODELS = ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite")
 DEFAULT_GOAL = "Choose a viable money-making niche and plan a small, practical first cycle."
+logger = logging.getLogger(__name__)
 
 PLAN_PROMPT = """You are a planning assistant for a money-making agent.
 Choose one legal, realistic money-making niche and create a concrete execution
@@ -244,6 +249,9 @@ class LLMClient:
         if not self.api_key:
             raise ValueError("GEMINI_API_KEY not found. Set it in your .env file.")
         self.model = model or os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
+        fallbacks = os.getenv("GEMINI_FALLBACK_MODELS")
+        candidates = fallbacks.split(",") if fallbacks is not None else DEFAULT_FALLBACK_MODELS
+        self.models = list(dict.fromkeys([self.model, *(name.strip() for name in candidates if name.strip())]))
         self.temperature = float(os.getenv("GEMINI_TEMPERATURE", "0.7"))
         self.max_tokens = int(os.getenv("GEMINI_MAX_TOKENS", "8192"))
 
@@ -260,12 +268,34 @@ class LLMClient:
             max_output_tokens=self.max_tokens,
             response_mime_type="application/json" if json_output else None,
         )
-        response = self._client.models.generate_content(
-            model=self.model, contents=prompt, config=config
-        )
-        if not response.text:
-            raise ValueError("Gemini returned no text; the response may have been blocked or truncated.")
-        return response.text
+        last_unavailable = None
+        retries = 0
+        for index, model in enumerate(self.models):
+            for attempt in range(2):
+                try:
+                    response = self._client.models.generate_content(
+                        model=model, contents=prompt, config=config
+                    )
+                except APIError as exc:
+                    if exc.code == 404 and index > 0 and last_unavailable is not None:
+                        logger.warning("Gemini fallback model %s is unavailable; skipping it", model)
+                        break
+                    if exc.code != 503:
+                        raise
+                    last_unavailable = exc
+                    if attempt == 1 and index == len(self.models) - 1:
+                        raise
+                    delay = 0.5 * (2 ** min(retries, 3))
+                    retries += 1
+                    logger.warning("Gemini model %s returned 503; retrying after %.1f seconds", model, delay)
+                    time.sleep(delay)
+                    continue
+                if not response.text:
+                    raise ValueError("Gemini returned no text; the response may have been blocked or truncated.")
+                return response.text
+        if last_unavailable is not None:
+            raise last_unavailable
+        raise RuntimeError("No Gemini models were attempted")
 
 
 class Planner:

@@ -10,6 +10,7 @@ Create a `.env` file in the project root with these settings:
 # ============================================================================
 GEMINI_API_KEY=your-gemini-api-key-here
 GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_FALLBACK_MODELS=gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3.5-flash-lite
 GEMINI_MAX_TOKENS=8192
 GEMINI_TEMPERATURE=0.7
 
@@ -126,6 +127,15 @@ GEMINI_MAX_TOKENS=8192
 # Temperature (0-1): lower = more consistent, higher = more creative
 GEMINI_TEMPERATURE=0.7
 ```
+
+For HTTP 503, the planner makes up to two attempts per model with exponential
+backoff (starting at 0.5 seconds and capped at 4 seconds), then tries the
+comma-separated `GEMINI_FALLBACK_MODELS` in order. Duplicate names are skipped;
+set the variable to an empty value to disable model fallback. A fallback model
+that returns 404 is skipped after a 503. Other errors, including 429 quota and
+authentication errors, are reported immediately. If no model succeeds, the
+error is reported and no plan is saved. Model availability and pricing depend
+on your account; retries can increase latency and API usage.
 
 ### Agent Configuration
 

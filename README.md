@@ -116,6 +116,9 @@ python run.py plan
 Gemini chooses a niche and generates a plan with estimated costs and revenue.
 The estimates are not guarantees. Actions are saved for approval, not executed.
 Review them with `python run.py approve queue`; Gemini API usage may incur charges.
+On 503 errors, the planner retries with bounded exponential backoff and then
+tries the ordered `GEMINI_FALLBACK_MODELS` list. See `CONFIG.md` for defaults,
+limits, and how to disable fallback.
 Known test and placeholder endpoints are rejected, and paid actions must
 explain their cost and free alternatives. Validation cannot prove that a
 real-looking endpoint exists or that an estimate is accurate; verify both
